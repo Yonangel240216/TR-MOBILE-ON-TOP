@@ -13,26 +13,26 @@ permissions:
 
 jobs:
   build:
-    name: Compile Android ARM64
+    name: Build Android ARM64
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
 
-      - name: Install Android dependencies
+      - name: Install Android NDK and SDK
         shell: bash
         run: |
           set -euo pipefail
@@ -41,17 +41,17 @@ jobs:
             "build-tools;35.0.0" \
             "ndk;26.3.11579264"
 
-      - name: Extract source ZIP
+      - name: Extract source
         shell: bash
         run: |
           set -euo pipefail
+          ZIP="$GITHUB_WORKSPACE/TR_MOBILE_ON_TOP_1.0_GITHUB_REVISADO.zip"
+          test -f "$ZIP"
           mkdir -p "$GITHUB_WORKSPACE/project"
-          unzip -q \
-            "$GITHUB_WORKSPACE/TR_MOBILE_ON_TOP_1.0_GITHUB_REVISADO.zip" \
-            -d "$GITHUB_WORKSPACE/project"
+          unzip -q "$ZIP" -d "$GITHUB_WORKSPACE/project"
 
-      - name: Locate project
-        id: locate
+      - name: Locate project and configure NDK
+        id: configure
         shell: bash
         run: |
           set -euo pipefail
@@ -60,57 +60,73 @@ jobs:
             -type f -name build_native.sh -print -quit)
 
           if [ -z "$SCRIPT" ]; then
-            echo "::error::build_native.sh not found"
+            echo "::error::No se encontró build_native.sh"
             exit 1
           fi
 
           ROOT=$(cd "$(dirname "$SCRIPT")/.." && pwd)
+          NDK="$ANDROID_SDK_ROOT/ndk/26.3.11579264"
+          LLVM="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
 
-          if [ ! -f "$ROOT/tools/build_apk.sh" ]; then
-            echo "::error::build_apk.sh not found"
-            exit 1
+          test -x "$LLVM/bin/clang"
+          test -x "$LLVM/bin/clang++"
+          test -x "$LLVM/bin/llvm-ar"
+
+          # El proyecto espera esta ruta específica.
+          if [ -L "$ROOT/android-ndk-aide" ]; then
+            rm "$ROOT/android-ndk-aide"
+          elif [ -e "$ROOT/android-ndk-aide" ]; then
+            mv "$ROOT/android-ndk-aide" \
+              "$ROOT/android-ndk-aide-source-backup"
           fi
 
+          ln -s "$NDK" "$ROOT/android-ndk-aide"
+
+          test -x "$ROOT/android-ndk-aide/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+
           echo "root=$ROOT" >> "$GITHUB_OUTPUT"
-          echo "Project root: $ROOT"
+          echo "ndk=$NDK" >> "$GITHUB_OUTPUT"
+
+          echo "Proyecto: $ROOT"
+          echo "NDK: $NDK"
+          echo "LLVM: $LLVM"
 
       - name: Compile ARM64 native library
         shell: bash
         env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/26.3.11579264
-          ANDROID_NDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}/ndk/26.3.11579264
+          ANDROID_NDK_HOME: ${{ steps.configure.outputs.ndk }}
+          ANDROID_NDK_ROOT: ${{ steps.configure.outputs.ndk }}
         run: |
           set -euo pipefail
-          cd "${{ steps.locate.outputs.root }}"
+          cd "${{ steps.configure.outputs.root }}"
           bash tools/build_native.sh arm64-v8a
 
       - name: Build Android client APK
         shell: bash
         run: |
           set -euo pipefail
-          cd "${{ steps.locate.outputs.root }}"
+          cd "${{ steps.configure.outputs.root }}"
           bash tools/build_apk.sh
 
-      - name: Check generated files
+      - name: Verify outputs
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/dist"
 
-          find "${{ steps.locate.outputs.root }}" \
+          find "${{ steps.configure.outputs.root }}" \
             -type f \( -name '*.apk' -o -name '*.so' \) \
             -exec cp -t "$GITHUB_WORKSPACE/dist" {} +
 
           if ! find "$GITHUB_WORKSPACE/dist" \
             -maxdepth 1 -name '*.apk' | grep -q .; then
-            echo "::error::No APK was generated"
+            echo "::error::No se generó ningún APK"
             exit 1
           fi
 
-          echo "Generated files:"
           ls -lh "$GITHUB_WORKSPACE/dist"
 
-      - name: Upload compiled files
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: TR-Mobile-On-Top-ARM64
